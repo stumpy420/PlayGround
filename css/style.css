@@ -904,7 +904,7 @@ body:not(.touch) .joystick { display: none; }
 
 .rotate-hint {
   position: fixed;
-  top: calc(10px + var(--safe-top));
+  top: calc(64px + var(--safe-top));
   left: 50%;
   transform: translateX(-50%);
   z-index: 45;
@@ -1027,6 +1027,35 @@ body:not(.touch) .joystick { display: none; }
   .hud-toast { top: 38%; }
 }
 
+/* Small landscape phones: keep the mission card and navigation on screen. */
+@media (max-height: 560px) and (max-width: 699px) {
+  .menu-main {
+    grid-template-columns: minmax(0, 1fr) minmax(210px, 252px);
+    align-items: center;
+    gap: 12px;
+    padding: 2px 0;
+  }
+  .hero h1 { font-size: clamp(30px, 7.2vw, 50px); margin-bottom: 4px; }
+  .eyebrow { display: none; }
+  .tagline { font-size: 8px; margin-bottom: 6px; }
+  .hero-actions { gap: 5px; }
+  .btn-xl { min-height: 44px; min-width: 0; width: 100%; }
+  .btn-label { font-size: 20px; }
+  .btn-kicker { font-size: 6px; }
+  .nav-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; min-width: 0; width: 100%; flex: none; }
+  .nav-grid .btn { padding: 5px 6px; font-size: 7px; letter-spacing: 0.1em; }
+  .mission-card { max-width: none; padding: 8px 10px; }
+  .card-map { height: 48px; margin-bottom: 4px; }
+  .mission-card h2 { font-size: 16px; margin: 2px 0; }
+  .mission-card p { display: none; }
+  .card-stats { padding: 4px 0; margin-bottom: 4px; gap: 3px; }
+  .card-stats span { font-size: 5.5px; }
+  .card-stats b { font-size: 8px; }
+  .btn-deploy { padding: 6px 8px; font-size: 9px; }
+  .operator-strip { display: none; }
+  .menu-footer { padding-top: 4px; }
+}
+
 /* Landscape phones: keep the campaign card and navigation reachable without scrolling. */
 @media (max-height: 560px) and (min-width: 700px) {
   .menu-main {
@@ -1086,7 +1115,7 @@ body:not(.touch) .joystick { display: none; }
   .fire-btn { position: absolute; right: 0; bottom: 0; flex: none; width: 82px; height: 82px; }
   .fire-btn span { font-size: 13px; }
   .hud-tip { bottom: calc(104px + var(--safe-bottom)); }
-  .rotate-hint { top: calc(132px + var(--safe-top)); font-size: 6px; padding: 5px 10px; }
+  .rotate-hint { top: calc(64px + var(--safe-top)); font-size: 6px; padding: 5px 10px; }
 }
 @media (pointer: coarse) {
   .hud-tip { display: none; }
