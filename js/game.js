@@ -117,9 +117,6 @@ export class Game {
       this.input.mouse.aim = false;
       this.input.pad.aim = false;
     });
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
     this.lastTime = performance.now();
     requestAnimationFrame(this.loopBound);
   }
@@ -141,6 +138,8 @@ export class Game {
     this.lastTime = now;
     const dt = clamp(raw, 0, 0.05);
     this.time += dt;
+    // Poll the pad even while paused so Start can resume without a keyboard.
+    this.pollGamepad();
     if (this.state === 'playing') {
       this.update(dt);
     } else if (this.state === 'deploy') {
@@ -996,11 +995,13 @@ export class Game {
     this.input.pad.aim = Boolean(gp.buttons[6]?.pressed);
     const pressed = (i) => Boolean(gp.buttons[i]?.pressed);
     const edge = (i) => pressed(i) && !this.input.pad.prev[i];
-    if (edge(2)) this.startReload();
-    if (edge(1)) this.throwGrenade();
-    if (edge(0)) this.dash();
-    if (edge(3)) this.swapWeapon();
-    if (edge(4)) this.activateFocus();
+    if (this.state === 'playing') {
+      if (edge(2)) this.startReload();
+      if (edge(1)) this.throwGrenade();
+      if (edge(0)) this.dash();
+      if (edge(3)) this.swapWeapon();
+      if (edge(4)) this.activateFocus();
+    }
     if (edge(9)) this.togglePause();
     this.input.pad.prev = gp.buttons.map((b) => b.pressed);
   }
@@ -1008,7 +1009,6 @@ export class Game {
   // ------------------------------------------------------------------- update
   update(dt) {
     if (!this.player || this.state !== 'playing') return;
-    this.pollGamepad();
     const p = this.player;
     const focusScale = p.focusActive > 0 ? 0.42 : 1;
     const wdt = dt * focusScale;

@@ -490,17 +490,55 @@ export class TacticalMap {
     const y = (ty - pad) * TILE;
     const w = (pad * 2 + 1) * TILE;
     const h = (pad * 2 + 1) * TILE;
-    this.ctx.save();
-    this.ctx.beginPath();
-    this.ctx.rect(x, y, w, h);
-    this.ctx.clip();
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+
+    // Rebuild the clipped patch in the same order as renderStatic so destroyed
+    // cover leaves clean floor instead of a stale prop or a bright seam.
+    ctx.fillStyle = this.palette.fog;
+    ctx.fillRect(x, y, w, h);
     for (let py = ty - pad; py <= ty + pad; py++) {
       for (let px = tx - pad; px <= tx + pad; px++) {
         if (!this.inside(px, py)) continue;
-        this.drawTile(this.ctx, px, py, true);
+        if (this.tile(px, py) !== T_WALL) this.drawFloorTile(ctx, px, py);
       }
     }
-    this.ctx.restore();
+    this.drawFloorDecor(ctx);
+    for (let py = ty - pad - 1; py <= ty + pad; py++) {
+      for (let px = tx - pad; px <= tx + pad; px++) {
+        if (!this.inside(px, py) || this.tile(px, py) !== T_WALL) continue;
+        if (!this.isWall(px, py + 1)) continue;
+        ctx.fillStyle = 'rgba(0,0,0,0.24)';
+        ctx.fillRect(px * TILE, (py + 1) * TILE - 4, TILE, 10);
+      }
+    }
+    for (let py = ty - pad; py <= ty + pad; py++) {
+      for (let px = tx - pad; px <= tx + pad; px++) {
+        if (!this.inside(px, py)) continue;
+        const t = this.tile(px, py);
+        if (t === T_WALL) this.drawWallTile(ctx, px, py);
+        else if (t !== T_FLOOR) this.drawProp(ctx, px, py, t);
+      }
+    }
+    // Reapply baked light pools and the vignette inside the patch.
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const light of this.lights) {
+      const g = ctx.createRadialGradient(light.x, light.y, 0, light.x, light.y, light.r);
+      g.addColorStop(0, this.hexAlpha(light.color, light.alpha));
+      g.addColorStop(0.55, this.hexAlpha(light.color, light.alpha * 0.35));
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(light.x, light.y, light.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    this.drawVignetteBake(ctx);
+    ctx.restore();
     if (this.onTileChange) this.onTileChange(tx, ty);
   }
 

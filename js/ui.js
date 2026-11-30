@@ -302,6 +302,7 @@ export class UI {
   }
 
   showTip(text, duration = 2600) {
+    if (this.game.save?.settings?.hints === false) return;
     const tip = this.el['hud-tip'];
     tip.textContent = text;
     tip.classList.add('show');
