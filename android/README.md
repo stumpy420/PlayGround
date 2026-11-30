@@ -35,6 +35,29 @@ If the game is hosted at `https://go.ondev.store/stumpy420/PlayGround/`, the
 file still has to be published at `https://go.ondev.store/.well-known/assetlinks.json`.
 Without it Android falls back to a Custom Tab instead of a fullscreen TWA.
 
+## Before you ship
+
+The TWA must point at the **origin that actually serves the game files**, not at
+an OMGithub project/interstitial page. Verify all of these return the game
+content from that origin before building:
+
+```text
+https://<host><base-path>/index.html
+https://<host><base-path>/manifest.webmanifest
+https://<host><base-path>/assets/icon-512.png
+https://<host>/.well-known/assetlinks.json
+```
+
+If the project page is only a wrapper or shows "temporarily unavailable", host
+the built game on a stable domain (or a custom domain) first, then run
+`configure-twa.mjs` with that host. The checked-in host is a placeholder for the
+documented project path and must be replaced for a Play Store build.
+
+The fingerprint must be the **Play App Signing** certificate SHA-256, not the
+upload-key fingerprint. If Play Console re-signs the bundle, the asset-links
+fingerprint from your local keystore will not match and Android will fall back to
+a Custom Tab.
+
 ## Build
 
 From the repository root, with Bubblewrap:
