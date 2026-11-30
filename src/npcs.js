@@ -126,6 +126,9 @@ function makeHuman(def, opts = {}) {
   if (boss === 'future') {
     const coat = new THREE.Mesh(new THREE.CylinderGeometry(.35,.47,1.3,8), new THREE.MeshStandardMaterial({ color:0x0d1213, roughness:.6, metalness:.3 })); coat.position.y = 1.0; g.add(coat);
     const glow = new THREE.PointLight(0xff4338, 3, 6, 2); glow.position.set(0,1.75,.2); g.add(glow);
+    // Distance-culling this group would remove a light from the scene and
+    // force every material to recompile a new lighting permutation.
+    g.userData.hasLight = true;
   }
   if (def.id === 'dax') {
     const chain = new THREE.Mesh(new THREE.TorusGeometry(.09,.012,4,10), new THREE.MeshStandardMaterial({ color:0xd0b36c, metalness:.9, roughness:.25 })); chain.position.set(0,1.48,.22); g.add(chain);
@@ -166,6 +169,7 @@ export class NPCSystem {
     this.rng = mulberry32(773311);
     this.frozen = new Set();
     this.followers = [];
+    this.ambientHidden = false;
     this.lastScheduleTick = -1;
     this.clock = 0;
     this.spawned = false;
@@ -298,6 +302,10 @@ export class NPCSystem {
       const dx = tx - npc.x, dz = tz - npc.z;
       const dist = Math.hypot(dx, dz);
       const playerDist = Math.hypot(p.x - npc.x, p.z - npc.z);
+      // Each NPC is ~15 separate meshes. Hiding distant pedestrians removes
+      // hundreds of draw calls without thinning out the streets around you.
+      npc.group.visible = npc.group.userData.hasLight || (!npc.storyHidden && !(npc.ambient && this.ambientHidden)
+        && playerDist < (npc.ambient ? 90 : 170));
       // if far from player and far from schedule, snap to target to keep the city populated
       if (!npc.ambient && dist > 70 && playerDist > 110) {
         npc.x = tx + (this.rng() - .5) * 3; npc.z = tz + (this.rng() - .5) * 3;
@@ -366,11 +374,15 @@ export class NPCSystem {
 
   setWeirdness(v) {
     for (const npc of this.npcs) {
-      if (v > .5 && npc.id === 'raincoat') npc.group.visible = this.world.weather === 'storm' || v > .75;
+      if (npc.id === 'raincoat') {
+        npc.storyHidden = !(v > .5 && (this.world.weather === 'storm' || v > .75));
+        npc.group.visible = !npc.storyHidden;
+      }
     }
   }
 
   hideAmbient(on) {
+    this.ambientHidden = on;
     for (const npc of this.ambient) npc.group.visible = !on;
   }
 

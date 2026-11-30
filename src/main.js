@@ -16,13 +16,23 @@ const TAU = Math.PI * 2;
 const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const isTouch = matchMedia('(pointer: coarse)').matches || innerWidth < 760;
+// The scene is fill-rate bound (post stack + PBR + shadows). Rendering at a
+// full 2x device pixel ratio quadruples the fragment cost for very little
+// visible gain on a rainy, grainy night scene.
+const MAX_PIXEL_RATIO = isTouch ? 1 : 1.5;
+let pixelRatioCap = MAX_PIXEL_RATIO;
+const targetPixelRatio = () => Math.min(devicePixelRatio || 1, pixelRatioCap);
 
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias:true, powerPreference:'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:false, powerPreference:'high-performance' });
+renderer.setPixelRatio(targetPixelRatio());
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+// The shadow pass re-renders every caster. Refresh it at ~30 Hz instead of
+// every frame; a one-frame-old shadow is invisible at this camera height.
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -32,7 +42,7 @@ const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, .08, 16
 scene.add(camera);
 
 const post = new PostFX(renderer, scene, camera, { lowPower: isTouch });
-post.setSize(innerWidth, innerHeight, Math.min(devicePixelRatio || 1, 2));
+post.setSize(innerWidth, innerHeight, targetPixelRatio());
 installEnvironment();
 
 const audio = new Audio();
@@ -45,6 +55,10 @@ let objectiveBeacon = null;
 let objectiveTarget = null;
 let lastFrame = performance.now();
 let elapsed = 0;
+let qualityStep = 0;
+let qualityTime = 0;
+let qualityFrames = 0;
+let frameIndex = 0;
 let eventTimer = 48;
 let weatherTimer = 80;
 let timingGame = null;
@@ -321,10 +335,37 @@ function requestLock() {
   try { canvas.requestPointerLock?.(); } catch {}
 }
 
+function adaptQuality(dt) {
+  // Two-step governor: drop the device pixel ratio, then the post-stack
+  // render scale. It only ever steps down, so it cannot oscillate.
+  if (qualityStep >= 2) return;
+  if (elapsed < 6) return; // ignore shader-compile / first-load spikes
+  qualityTime += dt;
+  qualityFrames++;
+  if (qualityTime < 3) return;
+  const avg = qualityTime / qualityFrames;
+  qualityTime = 0;
+  qualityFrames = 0;
+  if (avg < .024) return; // ~42 fps or better: leave it alone
+  qualityStep++;
+  if (qualityStep === 1) {
+    pixelRatioCap = 1;
+    renderer.setPixelRatio(targetPixelRatio());
+    renderer.setSize(innerWidth, innerHeight);
+    post.setSize(innerWidth, innerHeight, targetPixelRatio());
+    console.info('[perf] pixel ratio reduced to 1');
+  } else {
+    post.setRenderScale(isTouch ? .7 : .8);
+    console.info('[perf] post render scale reduced to ' + post.scale);
+  }
+}
+
 function loop(now) {
   const rawDt = Math.min(.06, (now - lastFrame) / 1000 || .016);
   lastFrame = now;
   elapsed += rawDt;
+  if ((frameIndex++ & 1) === 0) renderer.shadowMap.needsUpdate = true;
+  if (gameMode !== 'boot') adaptQuality(rawDt);
   if (gameMode === 'menu') {
     world.update(rawDt, elapsed, { x:player.x, y:0, z:player.z }, state);
     if (!isTouch) {
@@ -2485,7 +2526,7 @@ function bindEvents() {
   });
 
   window.addEventListener('resize', () => {
-    const pr = Math.min(devicePixelRatio || 1, 2);
+    const pr = targetPixelRatio();
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(pr);

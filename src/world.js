@@ -166,6 +166,23 @@ const shared = {
   wheel: new THREE.CylinderGeometry(.34, .34, .26, 10)
 };
 
+// Building bodies used a six-entry material array, which the renderer turns
+// into six draw calls per building. Reorder the box index buffer so all four
+// walls are one contiguous group and the roof/floor cap is another: two
+// draw calls, same two-tone look.
+{
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  const src = g.index.array;
+  const order = [0,1,2,3,4,5, 6,7,8,9,10,11, 24,25,26,27,28,29, 30,31,32,33,34,35, 12,13,14,15,16,17, 18,19,20,21,22,23];
+  const idx = new src.constructor(36);
+  for (let i = 0; i < 36; i++) idx[i] = src[order[i]];
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.clearGroups();
+  g.addGroup(0, 24, 0);
+  g.addGroup(24, 12, 1);
+  shared.building = g;
+}
+
 export class World {
   constructor(scene, renderer, state) {
     this.scene = scene;
@@ -191,6 +208,14 @@ export class World {
     this.puddles = [];
     this.streetLights = [];
     this.neonLights = [];
+    // Only a small, fixed number of local lights may be active at once. A
+    // forward renderer evaluates every visible light in every lit fragment,
+    // so 50+ point lights (traffic headlights, every street lamp, every neon
+    // sign) was the main cause of frame drops.
+    this.localLights = [];
+    this.lightBudget = (matchMedia('(pointer: coarse)').matches || innerWidth < 760) ? 4 : 8;
+    this._lightTimer = 0;
+    this._lightVec = new THREE.Vector3();
     this.arenaCrowd = [];
     this.ghostGroup = null;
     this.oceanDowntown = null;
@@ -464,26 +489,42 @@ export class World {
     });
     this.scene.add(dashes);
 
-    // crosswalks
+    // crosswalks (single instanced draw call instead of ~380 meshes)
     const crossMat = new THREE.MeshBasicMaterial({ color:0x8d9086, transparent:true, opacity:.6 });
+    const crossPositions = [];
     for (const x of xs) for (const z of zs) {
-      for (let i = -4; i <= 4; i++) {
-        const m = new THREE.Mesh(shared.box, crossMat);
-        m.position.set(x + i * 1.35, .078, z + 8.3); m.scale.set(.62, .01, 2.6); this.scene.add(m);
-      }
+      for (let i = -4; i <= 4; i++) crossPositions.push([x + i * 1.35, z + 8.3]);
     }
+    const crosswalks = new THREE.InstancedMesh(shared.box, crossMat, crossPositions.length);
+    const crossDummy = new THREE.Object3D();
+    crossPositions.forEach(([x, z], i) => {
+      crossDummy.position.set(x, .078, z);
+      crossDummy.scale.set(.62, .01, 2.6);
+      crossDummy.updateMatrix();
+      crosswalks.setMatrixAt(i, crossDummy.matrix);
+    });
+    crosswalks.computeBoundingSphere();
+    this.scene.add(crosswalks);
 
-    // puddles
+    // puddles (one instanced draw call instead of 54 meshes)
     const puddleMat = new THREE.MeshPhysicalMaterial({ color:0x17262b, roughness:.03, metalness:.72, transparent:true, opacity:.55, depthWrite:false });
-    for (let i = 0; i < 54; i++) {
-      const p = new THREE.Mesh(new THREE.CircleGeometry(1, 18), puddleMat);
+    const puddleCount = 54;
+    const puddleMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 18), puddleMat, puddleCount);
+    const puddleDummy = new THREE.Object3D();
+    for (let i = 0; i < puddleCount; i++) {
       let x, z;
       if (i < 30) { x = xs[Math.floor(this.rng() * xs.length)] + (this.rng() - .5) * 7; z = this.rng() * 400 - 200; }
       else { z = zs[Math.floor(this.rng() * zs.length)] + (this.rng() - .5) * 7; x = this.rng() * 420 - 190; }
-      p.rotation.x = -Math.PI / 2; p.position.set(x, .083, z);
-      p.scale.set(1.5 + this.rng() * 4.5, .5 + this.rng() * 1.4, 1);
-      this.scene.add(p); this.puddles.push(p);
+      puddleDummy.position.set(x, .083, z);
+      puddleDummy.rotation.set(-Math.PI / 2, 0, 0);
+      puddleDummy.scale.set(1.5 + this.rng() * 4.5, .5 + this.rng() * 1.4, 1);
+      puddleDummy.updateMatrix();
+      puddleMesh.setMatrixAt(i, puddleDummy.matrix);
     }
+    puddleMesh.computeBoundingSphere();
+    this.scene.add(puddleMesh);
+    this.puddleMesh = puddleMesh;
+    this.puddleMat = puddleMat;
     this.roadXs = xs; this.roadZs = zs;
   }
 
@@ -542,7 +583,7 @@ export class World {
           const tex = facades[Math.floor(this.rng() * facades.length)];
           const mat = new THREE.MeshStandardMaterial({ map:tex, roughness:.72, metalness:.12, color:0xb8bcb9 });
           const roofMat = new THREE.MeshStandardMaterial({ color:0x242a29, roughness:.9 });
-          const mesh = new THREE.Mesh(shared.box, [mat,mat,roofMat,roofMat,mat,mat]);
+          const mesh = new THREE.Mesh(shared.building, [mat,roofMat]);
           mesh.position.set(x, h / 2, z); mesh.scale.set(w, h, d);
           mesh.receiveShadow = true; mesh.castShadow = h < 20;
           this.scene.add(mesh);
@@ -560,7 +601,7 @@ export class World {
     const tex = makeFacadeTexture(b.color, b.accent, 200 + b.id.length * 77, style);
     const mat = new THREE.MeshStandardMaterial({ map:tex, roughness:.65, metalness:.16, color:0xffffff });
     const roofMat = new THREE.MeshStandardMaterial({ color:0x1e2424, roughness:.9 });
-    const mesh = new THREE.Mesh(shared.box, [mat,mat,roofMat,roofMat,mat,mat]);
+    const mesh = new THREE.Mesh(shared.building, [mat,roofMat]);
     mesh.position.set(b.x, b.h / 2, b.z); mesh.scale.set(b.w, b.h, b.d);
     mesh.receiveShadow = true; mesh.castShadow = true;
     this.scene.add(mesh);
@@ -602,7 +643,7 @@ export class World {
       const col = new THREE.Color(b.accent);
       const pl = new THREE.PointLight(col, 8, 18, 2);
       pl.position.set(b.entry.x, 4.1, b.entry.z + 1.5);
-      this.scene.add(pl); this.neonLights.push(pl);
+      this.scene.add(pl); this.neonLights.push(pl); this.localLights.push(pl);
     }
   }
 
@@ -772,22 +813,31 @@ export class World {
     const positions = [];
     for (const x of this.roadXs) for (let z = -150; z <= 190; z += 42) positions.push([x + 8, z, 0]);
     for (const z of this.roadZs) for (let x = -170; x <= 200; x += 52) positions.push([x, z + 8, 1]);
-    positions.forEach(([x,z,rot], i) => {
-      if (i > 58) return;
-      const g = new THREE.Group();
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(.07, .11, 6.2, 6), poleMat);
-      pole.position.y = 3.1; g.add(pole);
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(2.2, .08, .08), poleMat);
-      arm.position.set(rot ? 0 : 1, 6.1, rot ? 1 : 0); g.add(arm);
-      const lamp = new THREE.Mesh(new THREE.BoxGeometry(.7, .16, .25), lampMat);
-      lamp.position.set(rot ? 0 : 1.9, 6, rot ? 1.9 : 0); g.add(lamp);
-      g.position.set(x, 0, z); g.rotation.y = rot ? Math.PI / 2 : 0; this.scene.add(g);
-      if (i < 11) {
+    const lampCount = Math.min(positions.length, 59);
+    const poleMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(.07, .11, 6.2, 6), poleMat, lampCount);
+    const armMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(2.2, .08, .08), poleMat, lampCount);
+    const lampMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(.7, .16, .25), lampMat, lampCount);
+    const lampDummy = new THREE.Object3D();
+    for (let i = 0; i < lampCount; i++) {
+      const [x, z, rot] = positions[i];
+      const yaw = rot ? Math.PI / 2 : 0;
+      const cos = Math.cos(yaw), sin = Math.sin(yaw);
+      const place = (lx, ly, lz, mesh) => {
+        lampDummy.position.set(x + lx * cos + lz * sin, ly, z - lx * sin + lz * cos);
+        lampDummy.rotation.set(0, yaw, 0);
+        lampDummy.updateMatrix();
+        mesh.setMatrixAt(i, lampDummy.matrix);
+      };
+      place(0, 3.1, 0, poleMesh);
+      place(rot ? 0 : 1, 6.1, rot ? 1 : 0, armMesh);
+      place(rot ? 0 : 1.9, 6, rot ? 1.9 : 0, lampMesh);
+      if (i < 6) {
         const light = new THREE.PointLight(0xffc27d, 7, 20, 2);
         light.position.set(x + (rot ? 0 : 1.8), 5.8, z + (rot ? 1.8 : 0));
-        this.scene.add(light); this.streetLights.push(light);
+        this.scene.add(light); this.streetLights.push(light); this.localLights.push(light);
       }
-    });
+    }
+    this.scene.add(poleMesh, armMesh, lampMesh);
 
     // bus stops / benches / trash / hydrants
     const benchMat = new THREE.MeshStandardMaterial({ color:0x4b3d30, roughness:.9 });
@@ -831,7 +881,7 @@ export class World {
     sign.position.set(x,2.8,z+.6); this.scene.add(sign);
   }
 
-  createCar(color = 0x5c6b6a) {
+  createCar(color = 0x5c6b6a, headlight = false) {
     const g = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({ color, roughness:.28, metalness:.5 });
     const dark = new THREE.MeshStandardMaterial({ color:0x101516, roughness:.7 });
@@ -848,14 +898,18 @@ export class World {
       const h = new THREE.Mesh(new THREE.BoxGeometry(.32,.14,.04), head); h.position.set(x,.67,-2.06); g.add(h);
       const t = new THREE.Mesh(new THREE.BoxGeometry(.32,.12,.04), tail); t.position.set(x,.67,2.06); g.add(t);
     }
-    const glow = new THREE.PointLight(0xffe0a8, 2, 9, 2); glow.position.set(0,.6,-2.8); g.add(glow);
+    if (headlight) {
+      const glow = new THREE.PointLight(0xffe0a8, 5, 14, 2);
+      glow.position.set(0, .6, -2.8); g.add(glow);
+      g.userData.headlight = glow;
+    }
     g.userData.car = true;
     return g;
   }
 
   buildTraffic() {
     const colors = [0x45565a,0x7b3a32,0x2d3c35,0x857a63,0x3d3f45,0x5b5145,0x8a8f8b,0x2b3b4a];
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 10; i++) {
       const car = this.createCar(colors[i % colors.length]);
       const axis = i % 2;
       const lane = axis ? (this.roadZs[(i + 2) % this.roadZs.length]) : (this.roadXs[(i + 1) % this.roadXs.length]);
@@ -867,7 +921,7 @@ export class World {
       this.traffic.push({ car, axis, lane, pos, dir, speed:4 + this.rng() * 4 });
     }
     // parked cars
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 8; i++) {
       const car = this.createCar(colors[(i + 3) % colors.length]);
       const x = -185 + this.rng() * 400, z = -205 + this.rng() * 400;
       if (!this.nearRoad(x, z, 12)) continue;
@@ -875,23 +929,47 @@ export class World {
       this.scene.add(car); this.parked.push(car);
     }
     // player's car near apartment
-    this.playerCar = this.createCar(0x6f4b3a);
+    this.playerCar = this.createCar(0x6f4b3a, true);
     this.playerCar.position.set(-58, .04, 60); this.playerCar.rotation.y = Math.PI / 2;
     this.scene.add(this.playerCar);
+    if (this.playerCar.userData.headlight) this.localLights.push(this.playerCar.userData.headlight);
     this.interactables.push({ id:'player_car', label:'The Rustbucket', sub:'YOUR CAR · 1998 WAGON', x:-58, z:60, radius:4, action:'vehicle', type:'vehicle' });
   }
 
-  updateTraffic(dt) {
+  updateTraffic(dt, playerPos) {
     for (const t of this.traffic) {
       t.pos += t.speed * t.dir * dt;
       if (t.pos > 220) t.pos = -220;
       if (t.pos < -220) t.pos = 220;
       if (t.axis) t.car.position.x = t.pos;
       else t.car.position.z = t.pos;
+      // Cars far down the grid still cost draw calls; hide them once they
+      // cannot be seen through the rain and fog.
+      if (playerPos) {
+        const d = Math.hypot(t.car.position.x - playerPos.x, t.car.position.z - playerPos.z);
+        t.car.visible = d < 150;
+      }
     }
-    for (let i = 0; i < this.puddles.length; i++) {
-      const p = this.puddles[i];
-      p.material.opacity = .42 + Math.sin(this.time * 1.3 + i) * .06;
+    if (this.puddleMat) this.puddleMat.opacity = .42 + Math.sin(this.time * 1.3) * .06;
+  }
+
+  updateLightBudget(px, pz, dt) {
+    // Keep a constant number of point lights enabled so shader programs are
+    // not recompiled when the nearest set changes, but never let the whole
+    // city's lamps and signs reach the fragment shader at once.
+    this._lightTimer -= dt;
+    if (this._lightTimer > 0 || this.localLights.length === 0) return;
+    this._lightTimer = .35;
+    const v = this._lightVec;
+    for (const l of this.localLights) {
+      l.getWorldPosition(v);
+      l.userData.lightDist = (v.x - px) * (v.x - px) + (v.z - pz) * (v.z - pz);
+    }
+    this.localLights.sort((a, b) => a.userData.lightDist - b.userData.lightDist);
+    const active = Math.min(this.lightBudget, this.localLights.length);
+    for (let i = 0; i < this.localLights.length; i++) {
+      const on = i < active;
+      if (this.localLights[i].visible !== on) this.localLights[i].visible = on;
     }
   }
 
@@ -912,7 +990,7 @@ export class World {
     const cap = new THREE.Mesh(new THREE.ConeGeometry(1.6,2,8), new THREE.MeshStandardMaterial({ color:0x9e2f29, roughness:.7 })); cap.position.y = 9; beacon.add(cap);
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(.35,8,6), new THREE.MeshBasicMaterial({ color:0xffe2a1, toneMapped:false })); lamp.position.y = 8.2; beacon.add(lamp);
     beacon.position.set(0, 0, 238); this.scene.add(beacon);
-    const bl = new THREE.PointLight(0xffd18a, 12, 55, 2); bl.position.set(0,8.2,238); this.scene.add(bl);
+    const bl = new THREE.PointLight(0xffd18a, 12, 55, 2); bl.position.set(0,8.2,238); this.scene.add(bl); this.localLights.push(bl);
     this.beacon = bl;
   }
 
@@ -955,7 +1033,7 @@ export class World {
     flood2.position.set(16, 20, -10); flood2.target.position.set(0, 0, 0);
     group.add(flood2); group.add(flood2.target);
     const ringGlow = new THREE.PointLight(0xffd9b0, 90, 34, 2);
-    ringGlow.position.set(0, 9, 0); group.add(ringGlow);
+    ringGlow.position.set(0, 9, 0); group.add(ringGlow); this.localLights.push(ringGlow);
     const postMat = new THREE.MeshStandardMaterial({ color:0x4f5c5b, roughness:.3, metalness:.65 });
     const ropeMat = new THREE.MeshBasicMaterial({ color:0xb5352d, toneMapped:false });
     for (let i = 0; i < 8; i++) {
@@ -980,7 +1058,10 @@ export class World {
       tower.position.set(Math.cos(ang) * 20, 4.5, Math.sin(ang) * 20); group.add(tower);
       const light = new THREE.Mesh(new THREE.SphereGeometry(.45,8,6), new THREE.MeshBasicMaterial({ color:i%2?0xff4338:0x7fe3d2, toneMapped:false }));
       light.position.set(Math.cos(ang) * 20, 9.1, Math.sin(ang) * 20); group.add(light);
-      const pl = new THREE.PointLight(i%2?0xff4338:0x7fe3d2, 18, 32, 2); pl.position.copy(light.position); group.add(pl);
+      if (i % 3 === 0) {
+        const pl = new THREE.PointLight(i%2?0xff4338:0x7fe3d2, 18, 32, 2);
+        pl.position.copy(light.position); group.add(pl); this.localLights.push(pl);
+      }
     }
     // crowd silhouettes
     for (let i = 0; i < 70; i++) {
@@ -1246,7 +1327,8 @@ export class World {
       this.sun.target.updateMatrixWorld();
     }
     if (this.mountain) this.mountain.visible = playerPos.z < 220;
-    this.updateTraffic(dt);
+    this.updateTraffic(dt, playerPos);
+    this.updateLightBudget(playerPos.x, playerPos.z, dt);
     if (this.water) this.water.material.uniforms.uTime.value = elapsed;
     if (this.lake) this.lake.material.uniforms.uTime.value = elapsed;
     if (this.oceanDowntown) this.oceanDowntown.material.uniforms.uTime.value = elapsed;

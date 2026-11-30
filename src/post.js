@@ -92,7 +92,7 @@ export class PostFX {
     const webgl2 = !!renderer.capabilities?.isWebGL2;
     const floatOK = webgl2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
     this.hdrType = floatOK ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    this.samples = webgl2 && !this.lowPower ? 4 : 0;
+    this.samples = webgl2 && !this.lowPower ? 2 : 0;
 
     this.sceneRT = new THREE.WebGLRenderTarget(1, 1, {
       type: this.hdrType,
@@ -160,6 +160,7 @@ export class PostFX {
   }
 
   setSize(width, height, pixelRatio = 1) {
+    this._w = width; this._h = height; this._pr = pixelRatio;
     const w = Math.max(1, Math.floor(width * pixelRatio * this.scale));
     const h = Math.max(1, Math.floor(height * pixelRatio * this.scale));
     this.sceneRT.setSize(w, h);
@@ -169,6 +170,13 @@ export class PostFX {
     this.height = h;
     this.blurMat.uniforms.uTexel.value.set(1 / Math.max(1, w * 0.5), 1 / Math.max(1, h * 0.5));
     this.compositeMat.uniforms.uResolution.value.set(w, h);
+  }
+
+  // Used by the adaptive quality governor: lower the internal render scale
+  // without touching the canvas size or CSS layout.
+  setRenderScale(scale) {
+    this.scale = scale;
+    if (this._w) this.setSize(this._w, this._h, this._pr || 1);
   }
 
   render(dt = 0) {

@@ -94,6 +94,15 @@ The renderer uses ACES tone mapping, PCF shadows, a procedural image-based light
 
 `SETTINGS → CINEMATIC EFFECTS` disables the post stack, and `REDUCED MOTION` also disables grain and CSS motion. Both choices are saved.
 
+### Performance budget
+
+The scene is intentionally dense, so the renderer keeps a fixed budget instead of drawing everything the city contains:
+
+- **Lights:** only the 8 nearest local point lights (4 on touch) are enabled at any time. A forward renderer evaluates every visible light in every lit fragment, so the original 50+ lamps, neon signs, and headlights were the single biggest frame cost. The active count stays constant, so toggling which lights are near does not recompile shaders.
+- **Draw calls:** building bodies use two geometry groups instead of six, street lamps, puddles, lane dashes, and crosswalks are instanced, and distant traffic and pedestrians are culled. The spawn view dropped from ~1,100 to ~500 draw calls.
+- **Shadows:** the shadow map refreshes at ~30 Hz and follows the player; it does not need to be rebuilt every frame.
+- **Resolution:** the pixel ratio is capped at 1.5 (1.0 on touch). A governor watches the average frame time and, after three slow seconds, first drops the pixel ratio to 1 and then lowers the post-stack render scale to 0.8 (0.7 on touch). It only steps down, so it cannot oscillate.
+
 ## Notes
 
 - All characters, businesses, art, music, dialogue, and events are original.
