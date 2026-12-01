@@ -378,7 +378,7 @@ b,i,em{font-style:normal}
   .dialogue-meta b{font-size:18px}
   #dialogue-text{font-size:11px;min-height:36px}
   .dialogue-choices button{font-size:7px;padding:6px 8px}
-  .toasts{top:calc(58px + var(--safe-t));width:70vw}
+  .toasts{top:auto;bottom:calc(190px + var(--safe-b));width:84vw}
   .event-banner{top:15%;width:86vw;padding:8px 10px}
   .event-banner b{font-size:20px}
   .map-head h2{font-size:34px}
