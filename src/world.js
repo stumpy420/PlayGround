@@ -32,6 +32,41 @@ function canvasTexture(w, h, draw) {
   return tex;
 }
 
+function makeGroundTexture() {
+  const tex = canvasTexture(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#2b382f'; ctx.fillRect(0, 0, w, h);
+    const rnd = mulberry32(99117);
+    // moss and damp blotches
+    for (let i = 0; i < 70; i++) {
+      const x = rnd() * w, y = rnd() * h, r = 6 + rnd() * 26;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const c = rnd() < .5 ? '52,74,54' : '36,50,42';
+      g.addColorStop(0, `rgba(${c},${.22 + rnd() * .34})`);
+      g.addColorStop(1, `rgba(${c},0)`);
+      ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    // gravel speckle
+    for (let i = 0; i < 2600; i++) {
+      const g = 56 + Math.floor(rnd() * 46);
+      ctx.fillStyle = `rgba(${g},${g + 4},${g},${.12 + rnd() * .3})`;
+      const s = rnd() * 1.8 + .4;
+      ctx.fillRect(rnd() * w, rnd() * h, s, s);
+    }
+    // damp streaks
+    ctx.strokeStyle = 'rgba(12,20,18,.22)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath(); let x = rnd() * w, y = 0;
+      ctx.moveTo(x, y);
+      while (y < h) { y += 22 + rnd() * 30; x += (rnd() - .5) * 16; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+  });
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(48, 48);
+  tex.anisotropy = 8;
+  return tex;
+}
+
 function makeAsphaltTexture() {
   const tex = canvasTexture(256, 256, (ctx, w, h) => {
     ctx.fillStyle = '#2b3235'; ctx.fillRect(0, 0, w, h);
@@ -91,7 +126,11 @@ function makeConcreteTexture() {
 
 function makeFacadeTexture(base, accent, seed, style='brick') {
   const rnd = mulberry32(seed);
-  return canvasTexture(256, 256, (ctx, w, h) => {
+  // Lit windows are recorded while the diffuse facade is painted, then drawn
+  // onto a second, mostly-black texture used as the emissive map. This makes
+  // the city read at night without adding lights or draw calls.
+  const litWindows = [];
+  const map = canvasTexture(256, 256, (ctx, w, h) => {
     ctx.fillStyle = base; ctx.fillRect(0, 0, w, h);
     if (style === 'brick') {
       ctx.strokeStyle = 'rgba(0,0,0,.16)'; ctx.lineWidth = 1;
@@ -115,13 +154,15 @@ function makeFacadeTexture(base, accent, seed, style='brick') {
         ctx.fillStyle = 'rgba(8,12,13,.72)';
         ctx.fillRect(x, y, mw, mh);
         const lit = rnd() < 0.22;
-        ctx.fillStyle = lit ? (rnd() < .3 ? 'rgba(255,179,92,.7)' : 'rgba(127,227,210,.26)') : 'rgba(54,76,80,.25)';
+        const warm = rnd() < .3;
+        ctx.fillStyle = lit ? (warm ? 'rgba(255,179,92,.7)' : 'rgba(127,227,210,.26)') : 'rgba(54,76,80,.25)';
         ctx.fillRect(x + 2, y + 2, mw - 4, mh - 4);
         ctx.strokeStyle = 'rgba(0,0,0,.4)'; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(x + mw / 2, y + 2); ctx.lineTo(x + mw / 2, y + mh - 2); ctx.stroke();
         if (lit) {
           ctx.fillStyle = 'rgba(255,220,170,.08)';
           ctx.fillRect(x - 4, y + mh, mw + 8, 8);
+          litWindows.push({ x, y, w: mw, h: mh, warm });
         }
       }
     }
@@ -130,6 +171,17 @@ function makeFacadeTexture(base, accent, seed, style='brick') {
     ctx.fillStyle = grad; ctx.fillRect(0, h - 34, w, 34);
     ctx.fillStyle = accent; ctx.globalAlpha = .25; ctx.fillRect(0, 0, w, 2); ctx.globalAlpha = 1;
   });
+  const emissive = canvasTexture(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, h);
+    for (const win of litWindows) {
+      ctx.fillStyle = win.warm ? 'rgba(255,186,112,1)' : 'rgba(150,240,228,.9)';
+      ctx.fillRect(win.x + 2, win.y + 2, win.w - 4, win.h - 4);
+      // soft spill onto the wall under each lit window
+      ctx.fillStyle = win.warm ? 'rgba(255,170,90,.22)' : 'rgba(120,220,210,.16)';
+      ctx.fillRect(win.x - 3, win.y + win.h, win.w + 6, 6);
+    }
+  });
+  return { map, emissive };
 }
 
 function makeSignTexture(text, fg, bg, sub='') {
@@ -227,6 +279,8 @@ export class World {
     this.hemi = null;
     this.moon = null;
     this.buildingTextures = [];
+    this.facadeMats = [];
+    this._lastLightMinutes = -999;
     this.crowdGroup = null;
     this.lastDistrict = '';
     this.simulation = 0;
@@ -367,7 +421,7 @@ export class World {
       pos.setY(i, y);
     }
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ color:0x27332c, roughness:.93, metalness:.02, vertexColors:false });
+    const mat = new THREE.MeshStandardMaterial({ map:makeGroundTexture(), color:0xffffff, roughness:.93, metalness:.02 });
     this.ground = new THREE.Mesh(geo, mat);
     this.ground.receiveShadow = true;
     this.scene.add(this.ground);
@@ -419,9 +473,9 @@ export class World {
   }
 
   buildMountBaker() {
-    const mountMat = new THREE.MeshBasicMaterial({ color:0x536568, fog:false });
-    const snowMat = new THREE.MeshBasicMaterial({ color:0xc5d1ce, fog:false });
-    const ridgeMat = new THREE.MeshBasicMaterial({ color:0x3f5254, fog:false });
+    const mountMat = new THREE.MeshBasicMaterial({ color:0x4c5d60, fog:false });
+    const snowMat = new THREE.MeshBasicMaterial({ color:0x9daeae, fog:false });
+    const ridgeMat = new THREE.MeshBasicMaterial({ color:0x37484b, fog:false });
     const mountain = new THREE.Group();
     const base = new THREE.Mesh(new THREE.ConeGeometry(210, 320, 9, 1), mountMat);
     base.position.y = 100; mountain.add(base);
@@ -507,7 +561,7 @@ export class World {
     this.scene.add(crosswalks);
 
     // puddles (one instanced draw call instead of 54 meshes)
-    const puddleMat = new THREE.MeshPhysicalMaterial({ color:0x17262b, roughness:.03, metalness:.72, transparent:true, opacity:.55, depthWrite:false });
+    const puddleMat = new THREE.MeshPhysicalMaterial({ color:0x2a3d44, roughness:.05, metalness:.55, envMapIntensity:1.7, transparent:true, opacity:.55, depthWrite:false });
     const puddleCount = 54;
     const puddleMesh = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 18), puddleMat, puddleCount);
     const puddleDummy = new THREE.Object3D();
@@ -581,7 +635,11 @@ export class World {
           if (district === 'industrial') h = 6 + this.rng() * 8;
           if (district === 'campus') h = 10 + this.rng() * 18;
           const tex = facades[Math.floor(this.rng() * facades.length)];
-          const mat = new THREE.MeshStandardMaterial({ map:tex, roughness:.72, metalness:.12, color:0xb8bcb9 });
+          const mat = new THREE.MeshStandardMaterial({
+            map:tex.map, emissiveMap:tex.emissive, emissive:0xffffff, emissiveIntensity:.9,
+            roughness:.72, metalness:.12, color:0xb8bcb9
+          });
+          this.facadeMats.push(mat);
           const roofMat = new THREE.MeshStandardMaterial({ color:0x242a29, roughness:.9 });
           const mesh = new THREE.Mesh(shared.building, [mat,roofMat]);
           mesh.position.set(x, h / 2, z); mesh.scale.set(w, h, d);
@@ -599,7 +657,11 @@ export class World {
   buildLandmark(b) {
     const style = b.type === 'industrial' ? 'warehouse' : (b.type === 'home' ? 'brick' : 'panel');
     const tex = makeFacadeTexture(b.color, b.accent, 200 + b.id.length * 77, style);
-    const mat = new THREE.MeshStandardMaterial({ map:tex, roughness:.65, metalness:.16, color:0xffffff });
+    const mat = new THREE.MeshStandardMaterial({
+      map:tex.map, emissiveMap:tex.emissive, emissive:0xffffff, emissiveIntensity:1.05,
+      roughness:.65, metalness:.16, color:0xffffff
+    });
+    this.facadeMats.push(mat);
     const roofMat = new THREE.MeshStandardMaterial({ color:0x1e2424, roughness:.9 });
     const mesh = new THREE.Mesh(shared.building, [mat,roofMat]);
     mesh.position.set(b.x, b.h / 2, b.z); mesh.scale.set(b.w, b.h, b.d);
@@ -1291,6 +1353,9 @@ export class World {
       this.rain.visible = w.rain > 0;
     }
     this.renderer.toneMappingExposure = lerp(this.renderer.toneMappingExposure, lerp(1.16, .74, night), blend);
+    // Window glow follows the clock: dim in daylight, warm and bright at night.
+    const glow = lerp(.18, 1.0, night);
+    for (const m of this.facadeMats) m.emissiveIntensity = glow;
   }
 
   nightFactor() {
@@ -1373,6 +1438,13 @@ export class World {
     } else this.scene.rotation.z = 0;
     // weather blend
     if (this.weather !== this._lastWeather) { this.applyWeather(1); this._lastWeather = this.weather; }
+    // day/night lighting follows the in-game clock (throttled; snaps on time skips)
+    const minutes = this.state.time?.minutes || 0;
+    if (Math.abs(minutes - this._lastLightMinutes) > 4) {
+      const jump = Math.abs(minutes - this._lastLightMinutes);
+      this._lastLightMinutes = minutes;
+      this.applyWeather(jump > 20 ? 1 : .18);
+    }
     if (this.state.weather && this.state.weather !== this.weather && !this._weatherLock) {
       this.setWeather(this.state.weather);
     }

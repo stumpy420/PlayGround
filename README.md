@@ -92,6 +92,8 @@ Saves use `localStorage` under `bellingham_underground_save_v3`. The pause menu 
 
 The renderer uses ACES tone mapping, PCF shadows, a procedural image-based light probe, and a lightweight post stack (`src/post.js`): threshold bloom, a teal/sodium noir grade, lens vignette, and film grain. Rain is animated entirely in a vertex shader, so the CPU no longer uploads thousands of line segments every frame. Touch devices render the post stack at a reduced internal resolution and skip MSAA.
 
+Surfaces are procedural: tiled wet asphalt, concrete, and mossy ground textures are generated at boot, while building facades carry a matching emissive window map so lit windows glow at night without extra lights or draw calls. The sky, fog, exposure, and window glow re-grade with the in-game clock, and time skips (sleeping, shifts, travel) snap the lighting to the new hour.
+
 `SETTINGS → CINEMATIC EFFECTS` disables the post stack, and `REDUCED MOTION` also disables grain and CSS motion. Both choices are saved.
 
 ### Performance budget
